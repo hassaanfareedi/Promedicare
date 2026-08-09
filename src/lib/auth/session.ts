@@ -25,8 +25,10 @@ export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
     .from("profiles")
     .select("*")
     .eq("id", user.id)
-    .single();
+    .is("deleted_at", null)
+    .maybeSingle();
 
+  // Soft-deleted logins keep an Auth session but must not retain portal access.
   if (!profile) return null;
 
   return { id: user.id, email: user.email ?? null, profile };

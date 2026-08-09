@@ -88,16 +88,25 @@ export async function updateSession(request: NextRequest) {
   }
 
   // Authenticated: resolve role + onboarding state for gating.
+  // Soft-deleted profiles keep an Auth session but must not enter portals.
   const { data: profile } = await supabase
     .from("profiles")
-    .select("role, onboarding_completed")
+    .select("role, onboarding_completed, deleted_at")
     .eq("id", user.id)
-    .single();
+    .maybeSingle();
 
   // If the profile lookup failed (transient error / RLS hiccup), do not issue
   // role or onboarding redirects. The server layout guards (`requireRole`) still
   // enforce access on the actual render.
   if (!profile) return response;
+
+  if (profile.deleted_at) {
+    if (isPublicPath(pathname) || pathname.startsWith("/auth")) return response;
+    return redirectTo((url) => {
+      url.pathname = "/login";
+      url.searchParams.set("error", "account_disabled");
+    });
+  }
 
   const role = profile.role as UserRole;
   const onboarded = profile.onboarding_completed ?? false;
