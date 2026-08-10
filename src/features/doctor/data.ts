@@ -101,10 +101,22 @@ export async function getReviewablePredictions(
   onlyPending = false,
 ): Promise<PredictionWithPatient[]> {
   const supabase = await createClient();
+  // Defense-in-depth: never list another hospital's screenings even if RLS is
+  // briefly wider. Prefer the caller's doctor hospital; fall back to profile.
+  const user = await getCurrentUser();
+  const doctor = await getMyDoctor();
+  const hospitalId = doctor?.hospital_id ?? user?.profile.hospital_id ?? null;
+  if (!hospitalId && user?.profile.role !== "super_admin") return [];
+
   let query = supabase
     .from("predictions")
     .select("*, patient:patients(id, full_name, patient_code)")
     .is("deleted_at", null);
+  // Include null-hospital rows; RLS only exposes those whose patient chart is
+  // already in this hospital (blocks the cross-tenant appointment-branch leak).
+  if (hospitalId) {
+    query = query.or(`hospital_id.eq.${hospitalId},hospital_id.is.null`);
+  }
   if (onlyPending) query = query.eq("status", "pending_review");
   const { data, error } = await query.order("created_at", { ascending: false }).limit(100);
   logDbError("getReviewablePredictions", error);
@@ -139,6 +151,7 @@ export async function getDoctorOverview(): Promise<DoctorOverview> {
       .from("predictions")
       .select("id", { count: "exact", head: true })
       .eq("status", "pending_review")
+      .or(`hospital_id.eq.${doctor.hospital_id},hospital_id.is.null`)
       .is("deleted_at", null),
     supabase.from("patients").select("id", { count: "exact", head: true }).is("deleted_at", null),
   ]);
