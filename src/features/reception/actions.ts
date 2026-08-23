@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { getTranslations } from "next-intl/server";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { requireRole } from "@/lib/auth/session";
 import { logAudit } from "@/lib/audit";
 import { notify } from "@/lib/notifications";
@@ -10,6 +11,26 @@ import { walkInPatientSchema, type WalkInPatientInput } from "@/schemas/patient"
 import { checkInWithFeeSchema, type CheckInWithFeeInput } from "@/schemas/clinical";
 import { receptionBookingSchema, type ReceptionBookingInput } from "@/schemas/appointment";
 import type { MutationResult } from "@/features/patient/actions";
+
+/**
+ * Soft-delete an orphan walk-in / booking chart after a failed appointment insert.
+ * Uses the service-role client so JWT RLS/triggers that freeze patients.deleted_at
+ * still allow this trusted rollback path.
+ */
+async function softDeleteOrphanPatient(patientId: string): Promise<void> {
+  try {
+    const admin = createAdminClient();
+    await admin
+      .from("patients")
+      .update({ deleted_at: new Date().toISOString() })
+      .eq("id", patientId);
+  } catch (e) {
+    console.error(
+      "[softDeleteOrphanPatient]",
+      e instanceof Error ? e.message : "admin client unavailable",
+    );
+  }
+}
 
 /** Registers a walk-in patient and books them into today's queue. */
 export async function registerWalkIn(
@@ -93,7 +114,7 @@ export async function registerWalkIn(
     .single();
 
   if (apptErr || !appointment) {
-    await supabase.from("patients").update({ deleted_at: new Date().toISOString() }).eq("id", patient.id);
+    await softDeleteOrphanPatient(patient.id);
     return {
       ok: false,
       error:
@@ -323,10 +344,7 @@ export async function bookReceptionAppointment(
   if (apptErr || !appointment) {
     // Roll back a just-created patient so a failed booking leaves no orphan.
     if (createdPatientId) {
-      await supabase
-        .from("patients")
-        .update({ deleted_at: new Date().toISOString() })
-        .eq("id", createdPatientId);
+      await softDeleteOrphanPatient(createdPatientId);
     }
     return {
       ok: false,
